@@ -1,0 +1,14 @@
+# Ask web archives not to capture this site.
+User-agent: archive.org_bot
+Disallow: /
+
+User-agent: ia_archiver
+Disallow: /
+
+User-agent: ia_archiver-web.archive.org
+Disallow: /
+
+# Search engines may crawl so they can see each page's noindex tag
+# (blocking them here would hide that tag and could still list the URL).
+User-agent: *
+Allow: /
