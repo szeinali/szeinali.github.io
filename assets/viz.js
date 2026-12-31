@@ -71,6 +71,7 @@
         [pct(avg("success_rate")), `Learned policy success (≤${m.success_threshold_cm} cm), mean of ${m.runs.length} seeds`],
         [`${avg("mean_final_dist_cm").toFixed(1)} cm`, `Learned: mean final distance (random: ${rf.random_policy.mean_final_dist_cm.toFixed(1)} cm)`],
         ...(rf.classical_controller ? [[pct(rf.classical_controller.success_rate), "Classical controller success: the bar to beat"]] : []),
+        ...(m.cross_sim ? [[pct(m.cross_sim.mujoco_cpu.success_rate), `Same policy evaluated in CPU MuJoCo (vs ${pct(m.cross_sim.mjx.success_rate)} in MJX)`]] : []),
         [sps >= 1e6 ? `${(sps / 1e6).toFixed(2)}M` : sps >= 1e4 ? `${(sps / 1e3).toFixed(0)}k` : Math.round(sps).toLocaleString(), v.throughput_label || "Env steps / sec"],
       ];
       el.append(h("div", { class: "kpis" }, items.map(([a, b]) => `<div class="kpi"><div class="v">${a}</div><div class="l">${b}</div></div>`).join("")));
@@ -114,13 +115,38 @@
       }));
       el.append(svg, h("div", { class: "legend" }, ks.map((k) => `<span style="--c:${col(k)}">${LABELS[k]}</span>`).join("") + `<span style="--c:${css("--good")}">2 cm success line</span>`));
     },
+    async throughput_scaling(el, v) {
+      const d = await load(v.src), L = Math.log10, F = (t) => { const x = 10 ** t; return x >= 1e6 ? `${+(x / 1e6).toFixed(1)}M` : x >= 1e3 ? `${+(x / 1e3).toFixed(1)}k` : `${+x.toPrecision(2)}`; };
+      const pts = d.num_envs.map((n, i) => [L(n), L(d.steps_per_sec[i])]);
+      const refs = [["cpu_mujoco_single_env", "CPU MuJoCo, 1 env", css("--classical")], ["week1_sac_training", "Week 1 SAC training", css("--random")]]
+        .filter(([k]) => d.reference && d.reference[k]).map(([k, label, color]) => ({ y: L(d.reference[k]), label, color }));
+      lineChart(el, { series: [{ name: "MJX physics", color: col("trained"), width: 2.5, points: pts }], hlines: refs,
+        xLabel: "parallel environments (log scale)", yLabel: "env steps / sec (log scale)", xFmt: F, yFmt: F, tipFmt: (t) => F(t) + " steps/s", xUnit: "envs",
+        aria: v.title, legend: [[`MJX physics on ${d.device}`, col("trained")], ...refs.map((r) => [r.label, r.color])] });
+    },
+    async compare_curves(el, v) {
+      const key = v.metric || "success_rate", isRate = key === "success_rate", L = Math.log10;
+      const fmtM = (t) => { const x = 10 ** t; return x >= 10 ? x.toFixed(0) : x >= 1 ? x.toFixed(1) : x.toFixed(2); };
+      const series = [], leg = [];
+      for (const c of v.sources) {
+        const m = await load(c.src), color = css(c.color || "--accent");
+        const pts = m.runs[0].log.map((_, i) => {
+          const rows = m.runs.map((r) => r.log[i]);
+          const mins = rows.map((e) => (e.wall_s != null ? e.wall_s : e.steps_per_sec ? e.env_steps / e.steps_per_sec : 0) / 60);
+          return [mins.reduce((a, b) => a + b) / mins.length, rows.reduce((a, e) => a + e[key], 0) / rows.length];
+        }).filter((p) => p[0] > 0).map((p) => [L(p[0]), p[1]]);
+        series.push({ name: c.label, color, width: 2.5, points: pts }); leg.push([c.label, color]);
+      }
+      lineChart(el, { series, xLabel: "wall-clock training time, minutes (log scale)", xUnit: "min", xFmt: fmtM, yLabel: v.y_label || key,
+        yFmt: isRate ? pct : (x) => (+x).toFixed(1), yRange: isRate ? [0, 1] : null, aria: v.title, legend: leg });
+    },
     async arm_replay(el, v) {
       const d = await load(v.src), stages = Object.keys(d.stages).map(Number).sort((a, b) => a - b);
       let stage = stages[stages.length - 1], t = 0, playing = true;
       const T = d.stages[stage].q[0].length, reach = d.links[0] + d.links[1];
       const ctr = h("div", { class: "controls" });
       ctr.append(h("span", { class: "muted" }, "Training iteration:"));
-      const btns = stages.map((st) => { const b = h("button", {}, st === 0 ? "0 (init)" : String(st)); b.onclick = () => { stage = st; t = 0; btns.forEach((x) => x.classList.toggle("on", x === b)); upd(); }; return b; });
+      const btns = stages.map((st) => { const b = h("button", {}, st === 0 ? "0 (init)" : st >= 1e6 ? `${+(st / 1e6).toFixed(1)}M` : st >= 1e4 ? `${Math.round(st / 1e3)}k` : String(st)); b.onclick = () => { stage = st; t = 0; btns.forEach((x) => x.classList.toggle("on", x === b)); upd(); }; return b; });
       btns[btns.length - 1].classList.add("on"); ctr.append(...btns);
       const play = h("button", {}, "Pause"); play.onclick = () => { playing = !playing; play.textContent = playing ? "Pause" : "Play"; }; ctr.append(play);
       const slider = h("input", { type: "range", min: 0, max: T - 1, value: 0, "aria-label": "time step" }); slider.oninput = () => { t = +slider.value; playing = false; play.textContent = "Play"; }; ctr.append(slider);

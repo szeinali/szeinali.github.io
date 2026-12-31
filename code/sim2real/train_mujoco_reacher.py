@@ -20,8 +20,13 @@ distance <= 2 cm, the same threshold as Day 0.
 import argparse, json, os, time
 import numpy as np
 import gymnasium as gym
-from stable_baselines3 import PPO, SAC
-from stable_baselines3.common.callbacks import BaseCallback
+
+try:                          # only needed for training; eval helpers work without it
+    from stable_baselines3 import PPO, SAC
+    from stable_baselines3.common.callbacks import BaseCallback
+except ImportError:
+    PPO = SAC = None
+    BaseCallback = object
 
 SUCCESS_DIST = 0.02
 EVAL_SEED0 = 10_000          # fixed evaluation seeds: EVAL_SEED0 .. EVAL_SEED0+N-1
