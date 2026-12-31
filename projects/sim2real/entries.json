@@ -101,7 +101,7 @@
           "metric": "mean_return",
           "y_label": "mean episode return",
           "title": "Episode return during training",
-          "caption": "Reacher-v5 return = −(distance to target) − 0.1·‖action‖², summed over 50 steps.",
+          "caption": "Reacher-v5 return = −(distance to target in m) − ‖action‖² (actions in [−1, 1]), summed over 50 steps. The Gymnasium docs list the effort weight as 0.1, but the environment applies 1.0, measured directly.",
           "why": "The learned policy's return ends far above the classical controller's even though both succeed 96% of the time. The classical controller isn't failing. It's paying for full-torque moves. This chart shows why success rate, not return, is the metric to compare controllers on."
         },
         {
