@@ -60,6 +60,43 @@ def evaluate(env, act_fn, n, record_first=0):
             "mean_final_dist_cm": float(100 * finals.mean())}, finals, np.stack(dist_t), rec
 
 
+def jacobian_transpose_controller(env, kp=300.0, kv=0.2):
+    """Hand-written classical reference, same idea as Day 0:
+    action = kp * J^T (target - fingertip) - kv * qdot, clipped to [-1, 1].
+    Gains were grid-searched on reset seeds 500-599, disjoint from the eval seeds."""
+    import mujoco
+    u = env.unwrapped
+    bid, jacp = u.model.body("fingertip").id, np.zeros((3, u.model.nv))
+
+    def act(_obs):
+        mujoco.mj_jacBody(u.model, u.data, jacp, None, bid)
+        e = (u.get_body_com("target") - u.get_body_com("fingertip"))[:2]
+        return np.clip(kp * jacp[:2, :2].T @ e - kv * u.data.qvel[:2], -1, 1)
+    return act
+
+
+BINS = np.linspace(0, 30, 31)
+hist = lambda f: np.histogram(np.clip(100 * f, 0, 29.99), BINS)[0].tolist()
+band = lambda D: {"mean": (100 * D.mean(0)).round(3).tolist(),
+                  "p10": (100 * np.percentile(D, 10, 0)).round(3).tolist(),
+                  "p90": (100 * np.percentile(D, 90, 0)).round(3).tolist()}
+
+
+def add_reference(out, n_eval):
+    """Add the classical controller to metrics.json / distributions.json in an existing results folder."""
+    env = gym.make("Reacher-v5")
+    m_c, f_c, dt_c, _ = evaluate(env, jacobian_transpose_controller(env), n_eval)
+    paths = {k: os.path.join(out, f"{k}.json") for k in ("metrics", "distributions")}
+    met, dist = (json.load(open(p)) for p in paths.values())
+    met["reference"]["classical_controller"] = m_c
+    dist["final_dist_hist"]["classical_controller"] = hist(f_c)
+    dist["dist_over_time_cm"]["classical_controller"] = band(dt_c)
+    for (k, p), obj in zip(paths.items(), (met, dist)):
+        with open(p, "w") as f:
+            json.dump(obj, f, separators=(",", ":"))
+    print("classical controller:", m_c)
+
+
 class EvalLog(BaseCallback):
     def __init__(self, eval_env, every, n_eval, snap_steps, snap_dir):
         super().__init__()
@@ -103,7 +140,11 @@ def main():
     ap.add_argument("--eval-every", type=int, default=5_000)
     ap.add_argument("--n-eval", type=int, default=200)
     ap.add_argument("--out", default="out")
+    ap.add_argument("--add-reference", action="store_true",
+                    help="don't train; add the classical controller to existing results in --out")
     a = ap.parse_args()
+    if a.add_reference:
+        return add_reference(a.out, a.n_eval)
     os.makedirs(a.out, exist_ok=True)
     Algo = {"sac": SAC, "ppo": PPO}[a.algo]
     eval_env = gym.make("Reacher-v5")
@@ -135,14 +176,9 @@ def main():
     metrics = {"schema": "sim2real.metrics.v1", "task": "Gymnasium Reacher-v5 (MuJoCo)",
                "algo": f"{a.algo.upper()} (Stable-Baselines3 defaults)", "success_threshold_cm": SUCCESS_DIST * 100,
                "eval_episodes": a.n_eval, "runs": runs, "reference": {"random_policy": rand_m}}
-    bins = np.linspace(0, 30, 31)
-    hist = lambda f: np.histogram(np.clip(100 * f, 0, 29.99), bins)[0].tolist()
     T = fin_dt.shape[1]
     dt = eval_env.unwrapped.dt
-    band = lambda D: {"mean": (100 * D.mean(0)).round(3).tolist(),
-                      "p10": (100 * np.percentile(D, 10, 0)).round(3).tolist(),
-                      "p90": (100 * np.percentile(D, 90, 0)).round(3).tolist()}
-    dist = {"schema": "sim2real.distributions.v1", "bins_cm": bins.tolist(),
+    dist = {"schema": "sim2real.distributions.v1", "bins_cm": BINS.tolist(),
             "final_dist_hist": {"random_policy": hist(rand_f), "trained": hist(fin_f)},
             "time_s": (dt * np.arange(1, T + 1)).round(3).tolist(),
             "dist_over_time_cm": {"random_policy": band(rand_dt), "trained": band(fin_dt)}}
@@ -160,6 +196,7 @@ def main():
     for name, obj in [("metrics", metrics), ("distributions", dist), ("rollouts", rollouts)]:
         with open(os.path.join(a.out, f"{name}.json"), "w") as f:
             json.dump(obj, f, separators=(",", ":"))
+    add_reference(a.out, a.n_eval)
     print("wrote", a.out, "(checkpoints in _ckpt_seed*/ are not needed on the site)")
 
 

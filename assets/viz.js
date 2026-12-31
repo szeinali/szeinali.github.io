@@ -71,7 +71,7 @@
         [pct(avg("success_rate")), `Learned policy success (≤${m.success_threshold_cm} cm), mean of ${m.runs.length} seeds`],
         [`${avg("mean_final_dist_cm").toFixed(1)} cm`, `Learned: mean final distance (random: ${rf.random_policy.mean_final_dist_cm.toFixed(1)} cm)`],
         ...(rf.classical_controller ? [[pct(rf.classical_controller.success_rate), "Classical controller success: the bar to beat"]] : []),
-        [`${(sps / 1e6).toFixed(2)}M`, v.throughput_label || "Env steps / sec"],
+        [sps >= 1e6 ? `${(sps / 1e6).toFixed(2)}M` : sps >= 1e4 ? `${(sps / 1e3).toFixed(0)}k` : Math.round(sps).toLocaleString(), v.throughput_label || "Env steps / sec"],
       ];
       el.append(h("div", { class: "kpis" }, items.map(([a, b]) => `<div class="kpi"><div class="v">${a}</div><div class="l">${b}</div></div>`).join("")));
     },
@@ -97,8 +97,8 @@
     async histogram(el, v) {
       const d = await load(v.src), b = d.bins_cm, ks = Object.keys(d.final_dist_hist);
       const W = 760, H = 260, m = { l: 44, r: 16, t: 10, b: 38 };
-      const tot = d.final_dist_hist[ks[0]].reduce((a, c) => a + c, 0);
-      const ymax = Math.max(...ks.flatMap((k) => d.final_dist_hist[k])) / tot;
+      const tots = Object.fromEntries(ks.map((k) => [k, d.final_dist_hist[k].reduce((a, c) => a + c, 0)]));
+      const ymax = Math.max(...ks.flatMap((k) => d.final_dist_hist[k].map((c) => c / tots[k])));
       const X = (x) => m.l + (x / b[b.length - 1]) * (W - m.l - m.r), Y = (y) => H - m.b - (y / (ymax * 1.08)) * (H - m.t - m.b);
       const svg = s("svg", { viewBox: `0 0 ${W} ${H}`, class: "chart" });
       niceTicks(0, ymax * 1.08, 4).forEach((t) => { svg.append(s("line", { x1: m.l, x2: W - m.r, y1: Y(t), y2: Y(t), class: "grid" })); const tx = s("text", { x: m.l - 8, y: Y(t) + 4, "text-anchor": "end" }); tx.textContent = pct(t); svg.append(tx); });
@@ -107,6 +107,7 @@
       svg.append(s("line", { x1: X(2), x2: X(2), y1: m.t, y2: H - m.b, stroke: css("--good"), "stroke-dasharray": "4 3" }));
       const bw = (X(b[1]) - X(b[0])) / ks.length;
       ks.forEach((k, j) => d.final_dist_hist[k].forEach((c, i) => {
+        const tot = tots[k];
         const r = s("rect", { x: X(b[i]) + j * bw, y: Y(c / tot), width: Math.max(bw - 1, 1), height: Y(0) - Y(c / tot), fill: col(k), rx: 1 });
         r.addEventListener("mousemove", (ev) => { tip.innerHTML = `${LABELS[k]}<br>${b[i]}–${b[i + 1]} cm: <b>${pct(c / tot)}</b> (${c})`; tip.style.left = ev.clientX + 14 + "px"; tip.style.top = ev.clientY - 10 + "px"; tip.style.opacity = 1; });
         r.addEventListener("mouseleave", () => (tip.style.opacity = 0)); svg.append(r);
