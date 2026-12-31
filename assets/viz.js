@@ -63,12 +63,12 @@
   // ---------- renderers ----------
   const R = {
     async kpis(el, v) {
-      const m = await load(v.src), last = m.runs.map((r) => r.log[r.log.length - 1]);
+      const m = await load(v.src), sel = m.runs.some((r) => r.selected != null), last = m.runs.map((r) => r.log[r.selected != null ? r.selected : r.log.length - 1]);
       const avg = (k) => last.reduce((a, b) => a + b[k], 0) / last.length;
       const sps = m.runs.reduce((a, r) => a + r.steps_per_sec, 0) / m.runs.length;
       const rf = m.reference;
       const items = [
-        [pct(avg("success_rate")), `Learned policy success (≤${m.success_threshold_cm} cm), mean of ${m.runs.length} seeds`],
+        [pct(avg("success_rate")), `Learned policy success (≤${m.success_threshold_cm} cm), mean of ${m.runs.length} seeds${sel ? " (checkpoint picked on separate validation targets)" : ""}`],
         [`${avg("mean_final_dist_cm").toFixed(1)} cm`, `Learned: mean final distance (random: ${rf.random_policy.mean_final_dist_cm.toFixed(1)} cm)`],
         ...(rf.classical_controller ? [[pct(rf.classical_controller.success_rate), "Classical controller success: the bar to beat"]] : []),
         ...(m.cross_sim ? [[pct(m.cross_sim.mujoco_cpu.success_rate), `Same policy evaluated in CPU MuJoCo (vs ${pct(m.cross_sim.mjx.success_rate)} in MJX)`]] : []),

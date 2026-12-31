@@ -82,12 +82,16 @@ class MJXReacher(PipelineEnv):
 
 
 # ---------------------------------------------------------------- helpers
-def eval_set(n):
-    """Initial states of the fixed evaluation episodes (Gymnasium seeds 10000+i)."""
+VAL_SEED0 = 20_000   # validation episodes for picking checkpoints; disjoint from the reported eval set
+
+
+def eval_set(n, seed0=EVAL_SEED0):
+    """Initial states of fixed episodes (Gymnasium seeds seed0+i). seed0=EVAL_SEED0 is the
+    held-out set every week reports on; VAL_SEED0 is only used to choose checkpoints."""
     env = gym.make("Reacher-v5")
     qp, qv = [], []
     for i in range(n):
-        env.reset(seed=EVAL_SEED0 + i)
+        env.reset(seed=seed0 + i)
         qp.append(env.unwrapped.data.qpos.copy()); qv.append(env.unwrapped.data.qvel.copy())
     return jp.array(np.stack(qp)), jp.array(np.stack(qv))
 
@@ -149,13 +153,16 @@ def gym_single_env_sps(n_steps=5000):
 # ---------------------------------------------------------------- main
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--steps", type=int, default=50_000_000, help="env steps per seed")
+    ap.add_argument("--steps", type=int, default=40_000_000, help="env steps per seed")
     ap.add_argument("--seeds", type=int, nargs="+", default=[0, 1, 2])
     ap.add_argument("--num-envs", type=int, default=2048)
     ap.add_argument("--num-evals", type=int, default=40)
     ap.add_argument("--bench-sizes", type=int, nargs="+",
                     default=[1, 4, 16, 64, 256, 1024, 4096, 16384, 65536])
     ap.add_argument("--n-eval", type=int, default=200)
+    ap.add_argument("--lr", type=float, default=3e-4)
+    ap.add_argument("--batch-size", type=int, default=256,
+                    help="PPO minibatch size in envs; batch_size*32 must be a multiple of --num-envs")
     ap.add_argument("--smoke", action="store_true", help="tiny CPU run to check the pipeline")
     ap.add_argument("--out", default="out")
     a = ap.parse_args()
@@ -183,6 +190,7 @@ def main():
     # ---- 2. training
     qpos, qvel = eval_set(a.n_eval)
     evaluator = make_mjx_evaluator(env, qpos, qvel)
+    val_evaluator = make_mjx_evaluator(env, *eval_set(a.n_eval, VAL_SEED0))
     net = functools.partial(ppo_networks.make_ppo_networks, policy_hidden_layer_sizes=(64, 64),
                             value_hidden_layer_sizes=(64, 64))
     runs, finals = [], {}
@@ -197,8 +205,10 @@ def main():
                 clock["t0"] = t
             if "f" not in cache:
                 cache["f"] = jax.jit(lambda p: evaluator(make_policy(p, deterministic=True)))
+                cache["v"] = jax.jit(lambda p: val_evaluator(make_policy(p, deterministic=True)))
             ret, d = cache["f"](params)
             m = summarize(ret, d)
+            m["val_success_rate"] = summarize(*cache["v"](params))["success_rate"]
             wall = t - clock["t0"] - clock["eval"]
             m.update(iter=len(log), env_steps=int(step), wall_s=wall,
                      steps_per_sec=(step / wall) if wall > 0 else None)
@@ -210,17 +220,22 @@ def main():
         t0 = time.perf_counter()
         make_policy, params, _ = ppo.train(
             environment=env, num_timesteps=a.steps, episode_length=EP_LEN, action_repeat=1,
-            num_envs=a.num_envs, batch_size=max(a.num_envs // 4, 16), num_minibatches=8 if a.smoke else 32,
-            unroll_length=10, num_updates_per_batch=4, discounting=0.97, learning_rate=1e-3,
+            num_envs=a.num_envs, batch_size=16 if a.smoke else a.batch_size, num_minibatches=8 if a.smoke else 32,
+            unroll_length=10, num_updates_per_batch=4, discounting=0.97, learning_rate=a.lr,
+            max_grad_norm=1.0, clipping_epsilon=0.2,
             entropy_cost=1e-3, reward_scaling=1.0, normalize_observations=True,
             network_factory=net, num_evals=a.num_evals, num_eval_envs=128,
             policy_params_fn=on_params, seed=seed, run_evals=False)
         total = time.perf_counter() - t0
-        runs.append({"seed": seed, "log": log, "steps_per_sec": a.steps / total, "total_wall_s": total})
-        finals[seed] = (make_policy, params, snaps)
+        sel = max(range(len(log)), key=lambda i: (log[i]["val_success_rate"], i))
+        runs.append({"seed": seed, "log": log, "selected": sel, "steps_per_sec": a.steps / total,
+                     "total_wall_s": total})
+        finals[seed] = (make_policy, snaps[log[sel]["env_steps"]], snaps)
+        print(f"  selected checkpoint at {log[sel]['env_steps']:,} steps "
+              f"(val {log[sel]['val_success_rate']:.2f}, eval {log[sel]['success_rate']:.2f})", flush=True)
 
     # ---- 3. cross-simulator check + charts, using the best seed's final policy
-    best = max(runs, key=lambda r: r["log"][-1]["success_rate"])["seed"]
+    best = max(runs, key=lambda r: r["log"][r["selected"]]["val_success_rate"])["seed"]
     make_policy, params, snaps = finals[best]
 
     def gym_policy(p):
@@ -228,13 +243,15 @@ def main():
         return lambda o: np.asarray(f(jp.asarray(o, dtype=jp.float32), jax.random.PRNGKey(0))[0])
 
     m_cpu, fin_f, fin_dt, _ = evaluate(gym_env, gym_policy(params), a.n_eval)
-    m_mjx = runs[[r["seed"] for r in runs].index(best)]["log"][-1]
+    br = runs[[r["seed"] for r in runs].index(best)]
+    m_mjx = br["log"][br["selected"]]
     rng = np.random.default_rng(7)
     rand_m, rand_f, rand_dt, _ = evaluate(gym_env, lambda o: rng.uniform(-1, 1, 2), a.n_eval)
     cls_m, cls_f, cls_dt, _ = evaluate(gym_env, jacobian_transpose_controller(gym_env), a.n_eval)
 
     metrics = {"schema": "sim2real.metrics.v1", "task": "Reacher-v5 re-implemented in MJX",
-               "algo": f"PPO (Brax), {a.num_envs} parallel envs, MLP 64-64", "device": device,
+               "algo": f"PPO (Brax), {a.num_envs} parallel envs, MLP 64-64, lr {a.lr}", "device": device,
+               "selection": "per seed, the checkpoint with the highest success on 200 separate validation episodes",
                "success_threshold_cm": SUCCESS_DIST * 100, "eval_episodes": a.n_eval, "runs": runs,
                "reference": {"random_policy": rand_m, "classical_controller": cls_m},
                "cross_sim": {"seed": best, "mjx": {k: m_mjx[k] for k in m_cpu}, "mujoco_cpu": m_cpu}}
@@ -248,7 +265,7 @@ def main():
                                   "classical_controller": band(cls_dt)}}
 
     steps_sorted = sorted(snaps)
-    want = [0] + [a.steps * f for f in (0.02, 0.1, 0.3)] + [steps_sorted[-1]]
+    want = [0] + [a.steps * f for f in (0.02, 0.1, 0.3)] + [br["log"][br["selected"]]["env_steps"]]
     picks = sorted({min(steps_sorted, key=lambda s: abs(s - w)) for w in want})
     stages, targets, q0s = {}, None, None
     for st in picks:
