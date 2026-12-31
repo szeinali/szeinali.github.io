@@ -13,36 +13,117 @@
         "Caveat: simplified dynamics (decoupled joints, linear damping, no gravity). This is a pipeline check, not a physics result."
       ],
       "visuals": [
-        { "type": "kpis", "src": "data/day0/metrics.json", "throughput_label": "Env steps / sec (2 CPU cores, numpy, batched)" },
         {
-          "type": "learning_curve", "src": "data/day0/metrics.json", "metric": "success_rate", "y_label": "success rate (≤2 cm)",
+          "type": "kpis",
+          "src": "data/day0/metrics.json",
+          "throughput_label": "Env steps / sec (2 CPU cores, numpy, batched)"
+        },
+        {
+          "type": "learning_curve",
+          "src": "data/day0/metrics.json",
+          "metric": "success_rate",
+          "y_label": "success rate (≤2 cm)",
           "title": "Success rate during training",
           "caption": "Fraction of the 200 held-out targets reached within 2 cm at the end of the 1 s episode. Thin lines are individual seeds.",
           "why": "Steady climb, tight seed band: the training signal is real and reproducible. The plateau around 30%, far below the dashed classical line, says the bottleneck is the objective, not the optimizer's luck."
         },
         {
-          "type": "learning_curve", "src": "data/day0/metrics.json", "metric": "mean_return", "y_label": "mean episode return",
+          "type": "learning_curve",
+          "src": "data/day0/metrics.json",
+          "metric": "mean_return",
+          "y_label": "mean episode return",
           "title": "Episode return during training",
           "caption": "Return = −(distance to target) − 0.05·‖torque‖², summed over 50 steps.",
           "why": "By the end the learned policy's return matches, and slightly beats, the classical controller, even though its success rate is 3× lower. When return and success disagree like this, optimizing harder won't help. Change the reward."
         },
         {
-          "type": "dist_over_time", "src": "data/day0/distributions.json",
+          "type": "dist_over_time",
+          "src": "data/day0/distributions.json",
           "title": "Distance to target within an episode",
           "caption": "Mean over the 200 evaluation targets; shaded band is the 10th–90th percentile.",
           "why": "Both controllers close distance at a similar rate for the first ~0.5 s. The difference is the last centimeters: the classical controller converges, the learned policy coasts. That points at fine-grained terminal control as the next thing to improve."
         },
         {
-          "type": "histogram", "src": "data/day0/distributions.json",
+          "type": "histogram",
+          "src": "data/day0/distributions.json",
           "title": "Where episodes end up",
           "caption": "Distribution of final distance to target across the 200 evaluation episodes.",
           "why": "The learned policy's mass sits mostly in the 1–5 cm range: it almost always gets close but rarely finishes. Random actions spread across the workspace. This shape is the before-picture for every later change."
         },
         {
-          "type": "arm_replay", "src": "data/day0/rollouts.json",
+          "type": "arm_replay",
+          "src": "data/day0/rollouts.json",
           "title": "Policy replay across training",
           "caption": "The same 6 held-out targets (green; the halo is the 2 cm success zone), replayed with policy checkpoints from different training iterations. Pick an iteration, or scrub time with the slider.",
           "why": "At iteration 0 the arm spins aimlessly. By 200 it heads for the target. By 1200 it moves directly but parks just outside the halo, the same failure mode the charts above show, now visible."
+        }
+      ]
+    },
+    {
+      "id": "week1-mujoco",
+      "date": "2026-12-31",
+      "title": "Week 1: MuJoCo Reacher with SAC",
+      "summary": "Moved from the Day 0 numpy arm to a real physics simulator: Gymnasium's MuJoCo Reacher-v5, a 2-link arm with the same link lengths (0.1 m and 0.11 m). I trained Soft Actor-Critic (Stable-Baselines3 defaults) for 200k environment steps on 3 seeds and evaluated with the same protocol as Day 0: 200 fixed held-out targets, success means finishing within 2 cm. I also wrote a Jacobian-transpose controller for MuJoCo, with its gains tuned on separate targets, so the learned policy has the same classical bar to beat. Training ran on a GitHub Actions runner.",
+      "takeaways": [
+        "SAC reaches <b>96%</b> success (seeds: 95.5%, 99%, 94.5%) with a mean final error of <b>0.8 cm</b>, up from Day 0's 31% and 3.3 cm. It matches the classical controller (<b>96%</b>, 0.4 cm), which on Day 0 was 3× better.",
+        "It took about <b>100k steps</b> per seed to pass 80% success. Day 0's Evolution Strategies used 92M steps to reach 31%. That's not a clean comparison (different dynamics and reward), but an off-policy method that reuses every transition is clearly the right tool here.",
+        "The learned policy is the faster mover: at 0.5 s it's 1.1 cm from the target on average, vs 3.2 cm for the classical controller. The classical controller finishes tighter (0.4 vs 0.8 cm). The remaining gap is precision in the last centimeter, not getting there.",
+        "Reward and task still disagree, but now in the other direction. The classical controller scores a far <i>worse</i> return (−33 vs −3.7) at the same success rate, because Reacher's effort penalty punishes its full-torque moves. Return is not a stand-in for success, so success rate stays the headline metric.",
+        "Caveat: SAC's gradient updates make training slow in wall-clock terms: about 120 steps/s, roughly 28 minutes per seed on CPU. That's the bottleneck Week 2's GPU-parallel simulation is meant to remove."
+      ],
+      "visuals": [
+        {
+          "type": "kpis",
+          "src": "data/week1-mujoco/metrics.json",
+          "throughput_label": "Env steps / sec (GitHub Actions CPU runner, SAC incl. gradient updates)"
+        },
+        {
+          "type": "learning_curve",
+          "src": "data/week1-mujoco/metrics.json",
+          "metric": "success_rate",
+          "y_label": "success rate (≤2 cm)",
+          "title": "Success rate during training",
+          "caption": "Fraction of the 200 held-out targets reached within 2 cm at the end of the 1 s episode, evaluated every 5k steps. Thin lines are individual seeds.",
+          "why": "All three seeds go from near zero to above 90%, and by the end they sit on the dashed classical line. Seed 1 passes 80% at 80k steps while seed 0 needs 135k, so 3 seeds is the minimum for trusting the shape of this curve."
+        },
+        {
+          "type": "learning_curve",
+          "src": "data/week1-mujoco/metrics.json",
+          "metric": "mean_final_dist_cm",
+          "y_label": "mean final distance (cm)",
+          "title": "Final distance to target during training",
+          "caption": "Mean distance between fingertip and target at the end of each evaluation episode.",
+          "why": "Error falls from about 13 cm to under 1 cm on every seed. The tail flattens just above the classical controller's 0.4 cm: the policy gets there but doesn't settle quite as precisely."
+        },
+        {
+          "type": "learning_curve",
+          "src": "data/week1-mujoco/metrics.json",
+          "metric": "mean_return",
+          "y_label": "mean episode return",
+          "title": "Episode return during training",
+          "caption": "Reacher-v5 return = −(distance to target) − 0.1·‖action‖², summed over 50 steps.",
+          "why": "The learned policy's return ends far above the classical controller's even though both succeed 96% of the time. The classical controller isn't failing. It's paying for full-torque moves. This chart shows why success rate, not return, is the metric to compare controllers on."
+        },
+        {
+          "type": "dist_over_time",
+          "src": "data/week1-mujoco/distributions.json",
+          "title": "Distance to target within an episode",
+          "caption": "Mean over the 200 evaluation targets for the best seed's final policy; shaded band is the 10th–90th percentile.",
+          "why": "The learned policy closes the distance faster in the first half-second, then the classical controller catches up and finishes tighter. Compare with Day 0, where the learned policy coasted short of the target. That failure mode is gone."
+        },
+        {
+          "type": "histogram",
+          "src": "data/week1-mujoco/distributions.json",
+          "title": "Where episodes end up",
+          "caption": "Distribution of final distance to target across the 200 evaluation episodes.",
+          "why": "Both controllers pile up in the 0–1 cm bin, and almost nothing lands past 2 cm. On Day 0 the learned policy's mass sat at 1–5 cm. Random actions still spread across the workspace."
+        },
+        {
+          "type": "arm_replay",
+          "src": "data/week1-mujoco/rollouts.json",
+          "title": "Policy replay across training",
+          "caption": "The same 6 held-out targets (green; the halo is the 2 cm success zone), replayed with checkpoints from the best seed at different training steps. Pick a step, or scrub time with the slider.",
+          "why": "At 0 steps the arm drifts. By 40k it heads for the target but stops several cm away. By 100k all six land inside the halo. At 200k five of six still do, and the sixth stops just outside at 2.2 cm, a reminder that more training doesn't improve every case."
         }
       ]
     }
