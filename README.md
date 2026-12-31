@@ -11,6 +11,9 @@ assets/viz.js                    renders every visual listed in entries.json (no
 code/sim2real/                   scripts that produce the data
 ```
 
+## Train on GitHub Actions
+Actions tab → **Train sim2real (MuJoCo Reacher)** → **Run workflow**. Pick the algorithm, steps, seeds and an output folder name. The run trains on a GitHub-hosted runner, commits the three JSON files to `projects/sim2real/data/<out_name>/`, and keeps the model checkpoints plus the training log as a downloadable run artifact for 30 days. Then write the entry in `entries.json` (step 2 below).
+
 ## Add a new result
 1. Run a script with `--out projects/sim2real/data/<new-entry>`, e.g.
    `python code/sim2real/train_mujoco_reacher.py --algo sac --out projects/sim2real/data/week1-mujoco`

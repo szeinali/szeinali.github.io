@@ -29,14 +29,18 @@ EVAL_SEED0 = 10_000          # fixed evaluation seeds: EVAL_SEED0 .. EVAL_SEED0+
 
 def run_episode(env, act_fn, seed, record=False):
     obs, _ = env.reset(seed=seed)
-    data = env.unwrapped.data
+    u = env.unwrapped
+    data = u.data
     target = data.qpos[2:4].copy()
     q0 = data.qpos[:2].copy()
     ret, dists, qs, done = 0.0, [], [], False
     while not done:
         obs, r, term, trunc, _ = env.step(act_fn(obs))
         ret += r
-        dists.append(float(np.linalg.norm(obs[-3:-1])))     # fingertip - target (x, y)
+        # fingertip - target in the plane, read from the simulator (Reacher-v5's
+        # observation is 10-D, so slicing obs by position is version-fragile)
+        d = u.get_body_com("fingertip")[:2] - u.get_body_com("target")[:2]
+        dists.append(float(np.linalg.norm(d)))
         if record:
             qs.append(data.qpos[:2].copy())
         done = term or trunc
